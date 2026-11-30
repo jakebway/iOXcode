@@ -208,6 +208,12 @@ final class AppModel: ObservableObject {
                 try Zip.extract(url, to: staging) { i, n in
                     if i % 500 == 0 { DispatchQueue.main.async { self.importMessage = "Unpacking \(i) of \(n)" } }
                 }
+                // newer SDKs' .tbd stub files use a dotted target-qualifier syntax (e.g. "arm64e.x1-ios")
+                // our bundled ld64.lld doesn't know; rewrite them once here rather than failing every link
+                DispatchQueue.main.async { self.importMessage = "Checking SDK compatibility…" }
+                let sdkRootInStaging = (try? FileManager.default.contentsOfDirectory(at: staging, includingPropertiesForKeys: nil))?
+                    .first { $0.lastPathComponent.hasSuffix(".sdk") } ?? staging
+                _ = PythonHost.shared.run(.shell("python3 -c 'import ioxsdkfix; ioxsdkfix.run(\"\(sdkRootInStaging.path)\")'"), cwd: staging, log: nil)
                 // compiled module caches remember the old SDK files' timestamps and would refuse to load
                 try? fm.removeItem(at: Paths.caches.appendingPathComponent("ModuleCache", isDirectory: true))
                 try? fm.removeItem(at: Paths.sdkRoot)
