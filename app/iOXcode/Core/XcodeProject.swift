@@ -305,7 +305,8 @@ enum XcodeProjectReader {
             // Folder-synced groups (Xcode 16+): every file in the folder belongs to the target, except listed exceptions.
             var syncedDirs: [String] = []
             var syncedExcludes: [String] = []
-            for gid in (target.value["fileSystemSynchronizedGroups"] as? [String]) ?? [] {
+            let claimedGroupIds = Set((target.value["fileSystemSynchronizedGroups"] as? [String]) ?? [])
+            for gid in claimedGroupIds {
                 guard let g = objects[gid], let dir = resolve(gid) else { continue }
                 syncedDirs.append(dir)
                 for eid in (g["exceptions"] as? [String]) ?? [] {
@@ -331,6 +332,24 @@ enum XcodeProjectReader {
                 m.sources = syncedDirs
                 m.excludes = syncedExcludes
                 m.sourceResources = true
+            }
+            // A root group this target doesn't claim can still hand it individual files: an app extension's
+            // own two source files can sit in a synced folder that belongs to no target's own
+            // fileSystemSynchronizedGroups list at all, named one by one in a PBXFileSystemSynchronizedBuildFileExceptionSet
+            // whose "target" field is this target (IceCubesApp's IceCubesNotifications/IceCubesShareExtension folders
+            // work this way: the group itself is unclaimed, and each file's exception set assigns it directly).
+            for (gid, g) in objects where (g["isa"] as? String) == "PBXFileSystemSynchronizedRootGroup" && !claimedGroupIds.contains(gid) {
+                guard let dir = resolve(gid) else { continue }
+                for eid in (g["exceptions"] as? [String]) ?? [] {
+                    guard let ex = objects[eid], (ex["target"] as? String) == target.key else { continue }
+                    for e in (ex["membershipExceptions"] as? [String]) ?? [] {
+                        let rel = dir.isEmpty ? e : dir + "/" + e
+                        guard FileManager.default.fileExists(atPath: root.appendingPathComponent(rel).path) else { continue }
+                        let ext = (e as NSString).pathExtension.lowercased()
+                        if ext == "swift" { swiftFiles.append(rel) }
+                        else if CCompiler.extensions.contains(ext) { cSources.append(rel) }
+                    }
+                }
             }
 
             // Swift packages that live inside the project folder (referenced by path)
