@@ -204,7 +204,12 @@ final class BuildPipeline {
                "-Xllvm", "-aarch64-use-tbi", "-empty-abi-descriptor", "-disable-clang-spi",
                "-no-auto-bridging-header-chaining", "-enable-cross-import-overlays",
                "-target-sdk-version", sdkVersion(layout.sdk), "-target-sdk-name", "iphoneos" + sdkVersion(layout.sdk)]
-        if isExtension { commonArgs.append("-application-extension") }
+        // Note: -application-extension is NOT added here. Real Xcode doesn't restrict a SwiftPM package's own
+        // compile to extension-safe APIs just because the extension target links it - only the extension's own
+        // authored sources (below, `fe`) get that flag. Packages that only runtime-guard an extension-unavailable
+        // call (TelemetryDeck's UIApplication.shared behind `if !isAppExtension`, used transitively through
+        // IceCubesApp's Env package) rely on exactly this: the call is never reached in an extension process, but
+        // the compiler would still reject it at compile time if this flag reached the package build.
         // the packages of this target and of the framework / static-library targets it uses are resolved together
         var withPackages = m
         withPackages.packages = m.allPackages
