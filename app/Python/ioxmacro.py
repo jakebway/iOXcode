@@ -350,7 +350,10 @@ def expand_state(src):
         out.append("@" + alias)
         pos = m.end()
     out.append(src[pos:])
-    return "".join(out) + "\n\n%stypealias %s<Value> = SwiftUI.State<Value>\n" % (access, alias)
+    # own import: the real "import SwiftUI" may sit inside an #if branch (e.g. #if DEBUG) that is
+    # false for this build, in which case it is stripped along with everything else in that branch,
+    # leaving this unconditionally-appended alias with nothing importing SwiftUI.
+    return "".join(out) + "\nimport SwiftUI\n%stypealias %s<Value> = SwiftUI.State<Value>\n" % (access, alias)
 
 
 # ---------------------------------------------------------------- FoundationModels @Generable / @Guide
