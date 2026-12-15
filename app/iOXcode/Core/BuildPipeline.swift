@@ -203,7 +203,15 @@ final class BuildPipeline {
                "-enable-objc-interop", "-no-color-diagnostics",
                "-Xllvm", "-aarch64-use-tbi", "-empty-abi-descriptor", "-disable-clang-spi",
                "-no-auto-bridging-header-chaining", "-enable-cross-import-overlays",
-               "-target-sdk-version", sdkVersion(layout.sdk), "-target-sdk-name", "iphoneos" + sdkVersion(layout.sdk)]
+               "-target-sdk-version", sdkVersion(layout.sdk), "-target-sdk-name", "iphoneos" + sdkVersion(layout.sdk),
+               "-D", "SWIFT_PACKAGE"]
+        // Real `swift build`/Xcode's SwiftPM integration always defines SWIFT_PACKAGE for a package module's own
+        // compile (never for the app/extension's first-party sources, which aren't SwiftPM targets) - some packages
+        // rely on it to pick between SwiftPM's auto-generated resource_bundle_accessor.swift (for an SPM build) and
+        // their own hand-written fallback (for CocoaPods or a vendored Xcode project, where that accessor never
+        // gets generated). ReadiumShared's Bundle.swift wraps its own `static let module` in #if !SWIFT_PACKAGE for
+        // exactly this reason; without the define here it compiled unconditionally and collided with our
+        // synthesized accessor's own `module` declaration ("invalid redeclaration of 'module'").
         // Note: -application-extension is NOT added here. Real Xcode doesn't restrict a SwiftPM package's own
         // compile to extension-safe APIs just because the extension target links it - only the extension's own
         // authored sources (below, `fe`) get that flag. Packages that only runtime-guard an extension-unavailable
