@@ -762,13 +762,22 @@ def target_sources(pkg_dir, td):
                     swift.append(full)
                 elif ext in C_EXT:
                     cfiles.append(full)
+    copy_dirs = []
     for res in td.get("resources") or []:
         if res.get("path"):
-            resources.append(os.path.join(root, res["path"]))
+            full = os.path.join(root, res["path"])
+            resources.append(full)
+            # .copy keeps the resource's own name as a folder in the bundle ("EPUB/Assets" -> bundle/Assets/...);
+            # .process (and anything we auto-detected below) flattens a directory's contents to the bundle root.
+            # Readium's EPUBSpreadView.loadScript relies on exactly this: its scripts live under a .copy()'d
+            # "EPUB/Assets" and are looked up as "Assets/Static/scripts/*.js" - lose the "Assets" folder and
+            # Bundle.module.url(...) returns nil, which Readium force-unwraps into a crash.
+            if res.get("kind") == "copy" and os.path.isdir(full):
+                copy_dirs.append(full)
     for path in implicit:
         if not any(path == r or path.startswith(r.rstrip("/") + "/") for r in resources):
             resources.append(path)
-    return root, swift, cfiles, resources
+    return root, swift, cfiles, resources, copy_dirs
 
 
 def resolve(request_path):
@@ -891,7 +900,7 @@ def resolve(request_path):
         k, name = mid
         p = packages[k]
         td = modules[mid]
-        root, swift, cfiles, resources = target_sources(p["dir"], td)
+        root, swift, cfiles, resources, copy_dirs = target_sources(p["dir"], td)
         bundle_name = None
         if resources:
             bundle_name = "%s_%s.bundle" % (p["manifest"]["name"], name)
@@ -927,7 +936,7 @@ def resolve(request_path):
             if kind in ("plugin", "macro", "binaryTarget", "systemLibrary"):
                 continue
         out.append({"name": name, "package": p["manifest"]["name"], "dir": root, "files": swift, "resourceBundle": bundle_name, "cfiles": cfiles,
-                    "deps": sorted(set(deps)), "resources": resources, "flags": td["flags"], "defines": [d for d in td["defines"] if not d.startswith("C:")],
+                    "deps": sorted(set(deps)), "resources": resources, "resourceCopyDirs": copy_dirs, "flags": td["flags"], "defines": [d for d in td["defines"] if not d.startswith("C:")],
                     "cdefines": [d[2:] for d in td["defines"] if d.startswith("C:")],
                     "libs": td.get("libs", []), "frameworks": td.get("fws", []),
                     "cflags": td.get("cflags", []),
@@ -942,7 +951,7 @@ def resolve(request_path):
         k, name = mid
         p = packages[k]
         td = modules[mid]
-        root, swift, cfiles, resources = target_sources(p["dir"], td)
+        root, swift, cfiles, resources, copy_dirs = target_sources(p["dir"], td)
         if swift:
             macros.append({"name": name, "package": p["manifest"]["name"], "dir": root, "files": swift,
                            "flags": td["flags"], "defines": [d for d in td["defines"] if not d.startswith("C:")]})

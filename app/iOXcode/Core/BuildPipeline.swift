@@ -76,7 +76,11 @@ final class BuildPipeline {
     let project: Project
     let log: LogSink
     /// Resource bundles that Swift package targets expect next to the executable (Bundle.module): name -> files/folders.
-    var packageResourceBundles: [(name: String, sources: [URL])] = []
+    /// `copyDirs` are the `sources` paths (by filesystem path) declared via `.copy(...)` on a directory: real SwiftPM
+    /// keeps a `.copy`'d directory's own name as a subfolder in the bundle, while everything else (`.process`,
+    /// and resources we auto-detected, like `.xcassets`/`.lproj`) is flattened - its contents go straight into the
+    /// bundle root.
+    var packageResourceBundles: [(name: String, sources: [URL], copyDirs: Set<String>)] = []
     /// `-Xcc` arguments that let Swift import the C modules of the packages.
     var packageCArgs: [String] = []
     /// Libraries and frameworks the packages ask to be linked (linkerSettings)
@@ -385,6 +389,15 @@ final class BuildPipeline {
             for src in rb.sources {
                 var isDir: ObjCBool = false
                 guard fm.fileExists(atPath: src.path, isDirectory: &isDir) else { continue }
+                // A `.copy`'d directory keeps its own name as a subfolder and is copied untouched (no asset-catalog
+                // compilation, no strings-catalog compilation - that's "process"-only behaviour): real SwiftPM's
+                // copy rule is a literal, unprocessed copy that preserves structure.
+                if isDir.boolValue && rb.copyDirs.contains(src.path) {
+                    let dst = dir.appendingPathComponent(src.lastPathComponent)
+                    try? fm.removeItem(at: dst)
+                    try? fm.copyItem(at: src, to: dst)
+                    continue
+                }
                 let items: [URL] = isDir.boolValue && src.pathExtension.lowercased() != "xcassets"
                     ? ((try? fm.contentsOfDirectory(at: src, includingPropertiesForKeys: nil)) ?? []) : [src]
                 for item in items {
@@ -492,7 +505,8 @@ final class BuildPipeline {
             // SwiftPM turns "Camera-SwiftUI" into the module name "Camera_SwiftUI"
             let name = String(rawName.map { $0.isLetter || $0.isNumber || $0 == "_" ? $0 : "_" })
             if let bundle = mod["resourceBundle"] as? String {
-                packageResourceBundles.append((bundle, ((mod["resources"] as? [String]) ?? []).map { URL(fileURLWithPath: $0) }))
+                packageResourceBundles.append((bundle, ((mod["resources"] as? [String]) ?? []).map { URL(fileURLWithPath: $0) },
+                                               Set((mod["resourceCopyDirs"] as? [String]) ?? [])))
             }
             let files = ((mod["files"] as? [String]) ?? [])
             let cfiles = (mod["cfiles"] as? [String]) ?? []
