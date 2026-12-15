@@ -423,7 +423,17 @@ def xcrun(sh, a, i):
     rest = a[k:]
     if not rest:
         return 1
-    if rest[0] in ("simctl", "xctrace", "notarytool", "stapler", "altool", "swift-package"):
+    if rest[0] == "simctl":
+        sh.err.write("note: xcrun simctl is not available on iPhone\n")
+        # A workflow step that "picks a simulator" commonly does `simctl list devices --json | <parse it>` and
+        # crashes on empty/non-JSON output rather than treating "no simulator" as a normal, handleable outcome
+        # (that's exactly what produced eLibrary's uitest.yml JSONDecodeError traceback). Emitting a well-formed,
+        # empty `simctl list`-shaped document lets that parse succeed so the script's own "no device found"
+        # branch runs instead.
+        if any(x in ("--json", "-j") for x in rest):
+            sh.out.write('{"devices":{},"devicetypes":[],"runtimes":[],"pairs":{}}\n')
+        return 0
+    if rest[0] in ("xctrace", "notarytool", "stapler", "altool", "swift-package"):
         sh.err.write("note: xcrun %s is not available on iPhone\n" % rest[0]); return 0
     return sh.call(rest, i)         # xcrun <tool> ...: run the tool if we have it
 
