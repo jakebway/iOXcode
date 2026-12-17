@@ -15,6 +15,7 @@ final class AppModel: ObservableObject {
     @Published var notice: String?
     @Published var tab = 0
     @Published var builds: [BuildRecord] = BuildLibrary.load()
+    @Published var currentRun: WorkflowRun?
 
     init() {
         Paths.prepare()
@@ -58,6 +59,7 @@ final class AppModel: ObservableObject {
     func build(_ p: Project) {
         guard !building else { return }
         building = true
+        currentRun = nil
         tab = 1
         console.clear()
         let logURL = Paths.output.appendingPathComponent("last-build.log")
@@ -88,6 +90,50 @@ final class AppModel: ObservableObject {
             } catch {
                 sink.log("BUILD FAILED: \(error)")
                 DispatchQueue.main.async { self.building = false }
+            }
+        }
+    }
+
+    /// Runs one explicit workflow+job (from the Workflows tab's "Run" button), rather than the "Build IPA" button's
+    /// auto-pick of whichever job scores highest. `currentRun` is what WorkflowRunView watches live, step by step.
+    func runWorkflow(_ p: Project, job: WorkflowJob) {
+        guard !building else { return }
+        building = true
+        tab = 1
+        console.clear()
+        let run = WorkflowRun(job: job)
+        currentRun = run
+        let logURL = Paths.output.appendingPathComponent("last-build.log")
+        try? FileManager.default.createDirectory(at: Paths.output, withIntermediateDirectories: true)
+        FileManager.default.createFile(atPath: logURL.path, contents: nil)
+        let logFile = try? FileHandle(forWritingTo: logURL)
+        let sink = LogSink { [weak self] s in
+            logFile?.write(Data((s.hasSuffix("\n") ? s : s + "\n").utf8))
+            Task { @MainActor in
+                self?.console.line(s)
+                run.ingest(s)
+            }
+        }
+        Task.detached {
+            if let origin = Origins.load(p.url.lastPathComponent) {
+                _ = await GitHubSync.sync(p, origin: origin, log: { sink.log($0) })
+            }
+            // Re-generate pinned to this exact workflow+job, instead of Generator.refresh's auto-pick.
+            _ = PythonHost.shared.run(.shell("python3 -c 'import ioxgen; ioxgen.generate(\".\")'"), args: [], cwd: p.url,
+                                       env: ["IOXCODE_WORKFLOW_FILE": job.file, "IOXCODE_WORKFLOW_JOB": job.jobId], log: sink)
+            do {
+                let ipa = try BuildPipeline(project: p, log: sink).run()
+                let rec = BuildLibrary.add(ipa: ipa, manifest: p.manifest, projectName: p.name)
+                await MainActor.run {
+                    self.lastIPA = rec.map { BuildLibrary.url(for: $0) } ?? ipa
+                    self.builds = BuildLibrary.load()
+                    self.shareIPA = true
+                    self.building = false
+                    run.finish(success: true)
+                }
+            } catch {
+                sink.log("BUILD FAILED: \(error)")
+                await MainActor.run { self.building = false; run.finish(success: false, error: "\(error)") }
             }
         }
     }

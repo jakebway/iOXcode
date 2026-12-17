@@ -431,10 +431,45 @@ def _job_score(job_id, job, wf_name):
     return score
 
 
-def workflow_script(repo_dir):
+def list_workflows(repo_dir):
+    """Every runnable (workflow file, job) pair, the way GitHub's own Actions tab lists them, so iOXcode can let
+    you pick and watch one instead of always silently auto-picking the one `workflow_script` scores highest."""
+    out = []
+    files = sorted(glob.glob(os.path.join(repo_dir, ".github", "workflows", "*.y*ml")))
+    for f in files:
+        try:
+            wf = _load_yaml(f)
+        except Exception:
+            continue
+        if not isinstance(wf, dict):
+            continue
+        wf_name = str(wf.get("name") or os.path.splitext(os.path.basename(f))[0])
+        for job_id, job in (wf.get("jobs") or {}).items():
+            if not isinstance(job, dict) or not job.get("steps"):
+                continue
+            steps = [str(st.get("name") or st.get("uses") or "step") for st in job.get("steps") or [] if isinstance(st, dict)]
+            runs = job.get("runs-on", "")
+            out.append({
+                "file": os.path.basename(f),
+                "jobId": job_id,
+                "jobName": str(job.get("name") or job_id),
+                "workflowName": wf_name,
+                "runsOn": " ".join(runs) if isinstance(runs, list) else str(runs),
+                "steps": steps,
+                "score": _job_score(job_id, job, wf_name + os.path.basename(f)),
+            })
+    out.sort(key=lambda w: (-w["score"], w["file"], w["jobId"]))
+    return out
+
+
+def workflow_script(repo_dir, choice=None):
+    """`choice`, when given, is {"file": <basename>, "jobId": <job id>} - an explicit pick (from list_workflows)
+    that overrides the usual score-based auto-pick, so a UI can run exactly the workflow the user tapped."""
     files = sorted(glob.glob(os.path.join(repo_dir, ".github", "workflows", "*.y*ml")))
     best = None
     for f in files:
+        if choice and os.path.basename(f) != choice.get("file"):
+            continue
         try:
             wf = _load_yaml(f)
         except Exception:
@@ -444,9 +479,16 @@ def workflow_script(repo_dir):
         for job_id, job in (wf.get("jobs") or {}).items():
             if not isinstance(job, dict) or not job.get("steps"):
                 continue
+            if choice:
+                if job_id != choice.get("jobId"):
+                    continue
+                best = (999, f, wf, job_id, job)
+                break
             sc = _job_score(job_id, job, str(wf.get("name", "")) + os.path.basename(f))
             if sc >= 5 and (best is None or sc > best[0]):
                 best = (sc, f, wf, job_id, job)
+        if choice and best:
+            break
     if best is None:
         return None
     _, f, wf, job_id, job = best
@@ -547,7 +589,13 @@ def _shq(s):
 
 # ---------------------------------------------------------------- entry
 
-def generate(project_dir):
+def generate(project_dir, workflow_file=None, workflow_job=None):
+    """workflow_file/workflow_job (also settable via the IOXCODE_WORKFLOW_FILE/IOXCODE_WORKFLOW_JOB env vars, which
+    is how the Workflows tab's "Run" button passes them) pin generate() to one explicit workflow+job instead of
+    letting workflow_script() auto-pick the highest-scoring one."""
+    workflow_file = workflow_file or os.environ.get("IOXCODE_WORKFLOW_FILE") or None
+    workflow_job = workflow_job or os.environ.get("IOXCODE_WORKFLOW_JOB") or None
+    choice = {"file": workflow_file, "jobId": workflow_job} if workflow_file and workflow_job else None
     out = {"notes": []}
     spec = find_spec(project_dir)
     if spec:
@@ -559,7 +607,7 @@ def generate(project_dir):
         except Exception as e:
             out["notes"].append("could not read project.yml: %s" % e)
     try:
-        wf = workflow_script(project_dir)
+        wf = workflow_script(project_dir, choice=choice)
         if wf:
             out["scripts"] = [wf]
     except Exception as e:
