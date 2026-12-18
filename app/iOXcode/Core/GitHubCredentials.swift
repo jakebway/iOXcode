@@ -34,5 +34,21 @@ enum GitHubCredentials {
     static func clear() {
         let base: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service]
         SecItemDelete(base as CFDictionary)
+        UserDefaults.standard.set(true, forKey: declinedKey)
+    }
+
+    // MARK: - Built-in token (baked in at CI time from the PERSONAL_ACCESS_KEY repo secret)
+    //
+    // CI drops a `.ghtoken` file at the root of the app bundle (see "Assemble the IPA" in app.yml) when that
+    // secret is set. We only ever read it once, into the Keychain, so a stale bundled copy from an old build
+    // can't silently resurrect a token you've deliberately removed - that's what `declinedKey` guards.
+    private static let declinedKey = "GitHubCredentials.declinedBuiltInToken"
+
+    static func importBuiltInIfNeeded() {
+        guard load() == nil, !UserDefaults.standard.bool(forKey: declinedKey) else { return }
+        let path = Bundle.main.bundlePath + "/.ghtoken"
+        guard let s = try? String(contentsOfFile: path, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines),
+              !s.isEmpty else { return }
+        save(s)
     }
 }
