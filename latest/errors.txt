@@ -1,0 +1,5 @@
+    |                                               `- error: 'async' call in an autoclosure that does not support concurrency
+   |                                               `- error: 'async' call in an autoclosure that does not support concurrency
+** BUILD FAILED **
+/Users/runner/work/iOXcode/iOXcode/app/iOXcode/Views/WorkflowRunsListView.swift:60:47: error: 'async' call in an autoclosure that does not support concurrency
+/Users/runner/work/iOXcode/iOXcode/app/iOXcode/Views/WorkflowsView.swift:136:47: error: 'async' call in an autoclosure that does not support concurrency
