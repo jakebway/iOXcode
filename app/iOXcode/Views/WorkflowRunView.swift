@@ -1,94 +1,117 @@
 import SwiftUI
 
-/// Watching one run, the way GitHub's Actions run page shows it: an overall status, then each step with its own
-/// status icon and an expandable slice of the log - backed by WorkflowRun, which is just the same log stream the
-/// Builds tab's console already gets, parsed back into steps as it arrives.
+/// Watches one real GitHub Actions run, the way GitHub's own run page shows it: overall status, then each job
+/// with its steps and their status - polled every few seconds while the run is in progress. A link at the bottom
+/// opens the same run on github.com for full logs, re-run or cancel beyond what's shown here.
 struct WorkflowRunView: View {
-    let project: Project
-    let job: WorkflowJob
-    @EnvironmentObject var model: AppModel
-    @State private var expanded: Set<UUID> = []
-    @State private var started = false
-    @State private var busy = false
+    let origin: GitHubOrigin
+    let workflow: GHWorkflow
+    @State var run: GHRun
+    @State private var jobs: [GHJob] = []
+    @State private var error: String?
+    @State private var cancelling = false
+    @State private var pollTask: Task<Void, Never>?
 
     var body: some View {
-        Group {
-            if let run = model.currentRun, run.job.id == job.id {
-                content(run)
-            } else if busy {
-                VStack(spacing: 10) {
-                    Image(systemName: "hourglass").font(.largeTitle).foregroundColor(.secondary)
-                    Text("iOXcode is already building something else.\nWait for it to finish, then try again.")
-                        .font(.subheadline).foregroundColor(.secondary).multilineTextAlignment(.center)
-                }.padding().frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                HStack { Spacer(); ProgressView("Starting…"); Spacer() }
-            }
-        }
-        .navigationTitle(job.jobName)
-        .navigationBarTitleDisplayMode(.inline)
-        .task {
-            guard !started else { return }
-            started = true
-            if model.currentRun?.job.id == job.id { return }
-            if model.building { busy = true; return }
-            model.runWorkflow(project, job: job)
-        }
-    }
-
-    private func content(_ run: WorkflowRun) -> some View {
         List {
             Section {
                 HStack(spacing: 14) {
-                    overallIcon(run)
+                    overallIcon
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(run.finished ? (run.succeeded ? "Success" : "Failed") : "Running…").font(.headline)
-                        Text("\(job.workflowName) · \(job.file)").font(.caption).foregroundColor(.secondary)
+                        Text(statusText).font(.headline)
+                        Text("\(workflow.name) · #\(run.runNumber) · \(run.headBranch ?? "")").font(.caption).foregroundColor(.secondary)
                     }
                 }
             }
-            Section("Steps") {
-                ForEach(run.steps) { step in
-                    DisclosureGroup(isExpanded: binding(for: step.id)) {
-                        if step.log.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            Text("No output").font(.caption).foregroundColor(.secondary)
-                        } else {
-                            ScrollView(.horizontal) {
-                                Text(step.log).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
-                            }
-                        }
-                    } label: {
-                        HStack(spacing: 10) {
-                            icon(for: step.status)
-                            Text(step.name).font(.subheadline).lineLimit(2)
-                        }
+            if let error {
+                Section("Error") { Text(error).font(.footnote).foregroundColor(.red) }
+            }
+            if jobs.isEmpty && !run.finished {
+                HStack { Spacer(); ProgressView("Waiting for GitHub to start it…"); Spacer() }.listRowSeparator(.hidden)
+            }
+            ForEach(jobs) { job in
+                Section(job.name) {
+                    ForEach(job.steps) { step in
+                        HStack(spacing: 10) { icon(step.status, step.conclusion); Text(step.name).font(.subheadline).lineLimit(2) }
+                    }
+                    if let url = job.htmlURL {
+                        Link(destination: url) { Label("View full log for this job", systemImage: "doc.text") }.font(.caption)
                     }
                 }
             }
-            if let e = run.errorText {
-                Section("Error") { Text(e).font(.footnote).foregroundColor(.red) }
+            Section {
+                Link(destination: run.htmlURL) { Label("Open on GitHub", systemImage: "safari") }
+                if !run.finished {
+                    Button(role: .destructive) { Task { await cancel() } } label: {
+                        HStack { if cancelling { ProgressView() } else { Text("Cancel run") } }
+                    }.disabled(cancelling)
+                }
             }
         }
-        .listStyle(.insetGrouped)
+        .navigationTitle("Run #\(run.runNumber)")
+        .navigationBarTitleDisplayMode(.inline)
+        .task { await refresh(); startPolling() }
+        .onDisappear { pollTask?.cancel() }
     }
 
-    private func binding(for id: UUID) -> Binding<Bool> {
-        Binding(get: { expanded.contains(id) }, set: { v in if v { expanded.insert(id) } else { expanded.remove(id) } })
-    }
-
-    @ViewBuilder private func overallIcon(_ run: WorkflowRun) -> some View {
-        if !run.finished { ProgressView().controlSize(.large) }
-        else if run.succeeded { Image(systemName: "checkmark.circle.fill").font(.largeTitle).foregroundColor(.green) }
-        else { Image(systemName: "xmark.circle.fill").font(.largeTitle).foregroundColor(.red) }
-    }
-
-    @ViewBuilder private func icon(for s: StepRun.Status) -> some View {
-        switch s {
-        case .pending: Image(systemName: "circle.dashed").foregroundColor(.secondary)
-        case .running: ProgressView().controlSize(.small)
-        case .success: Image(systemName: "checkmark.circle.fill").foregroundColor(.green)
-        case .failed: Image(systemName: "xmark.circle.fill").foregroundColor(.red)
-        case .skipped: Image(systemName: "arrow.uturn.forward.circle").foregroundColor(.secondary)
+    private var statusText: String {
+        switch (run.status, run.conclusion) {
+        case ("completed", "success"): return "Success"
+        case ("completed", "failure"): return "Failed"
+        case ("completed", let c?): return c.capitalized
+        case ("completed", nil): return "Completed"
+        case ("queued", _): return "Queued"
+        default: return "Running…"
         }
+    }
+
+    @ViewBuilder private var overallIcon: some View {
+        switch (run.status, run.conclusion) {
+        case ("completed", "success"): Image(systemName: "checkmark.circle.fill").font(.largeTitle).foregroundColor(.green)
+        case ("completed", "failure"): Image(systemName: "xmark.circle.fill").font(.largeTitle).foregroundColor(.red)
+        case ("completed", _): Image(systemName: "minus.circle.fill").font(.largeTitle).foregroundColor(.secondary)
+        default: ProgressView().controlSize(.large)
+        }
+    }
+
+    @ViewBuilder private func icon(_ status: String, _ conclusion: String?) -> some View {
+        switch (status, conclusion) {
+        case ("completed", "success"): Image(systemName: "checkmark.circle.fill").foregroundColor(.green)
+        case ("completed", "failure"): Image(systemName: "xmark.circle.fill").foregroundColor(.red)
+        case ("completed", "skipped"): Image(systemName: "arrow.uturn.forward.circle").foregroundColor(.secondary)
+        case ("completed", _): Image(systemName: "minus.circle.fill").foregroundColor(.secondary)
+        case ("in_progress", _): ProgressView().controlSize(.small)
+        default: Image(systemName: "circle.dashed").foregroundColor(.secondary)
+        }
+    }
+
+    private func refresh() async {
+        do {
+            // The run object itself can go stale (status/conclusion); re-fetch it alongside its jobs.
+            if let fresh = try await GitHubActions.runs(origin, workflow: workflow, perPage: 10).first(where: { $0.id == run.id }) { run = fresh }
+            jobs = try await GitHubActions.jobs(origin, runId: run.id)
+        } catch {
+            self.error = (error as? LocalizedError)?.errorDescription ?? "\(error)"
+        }
+    }
+
+    private func startPolling() {
+        pollTask?.cancel()
+        guard !run.finished else { return }
+        pollTask = Task {
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                if Task.isCancelled { return }
+                await refresh()
+                if run.finished { return }
+            }
+        }
+    }
+
+    private func cancel() async {
+        cancelling = true
+        defer { cancelling = false }
+        do { try await GitHubActions.cancel(origin, runId: run.id); await refresh() }
+        catch { self.error = (error as? LocalizedError)?.errorDescription ?? "\(error)" }
     }
 }

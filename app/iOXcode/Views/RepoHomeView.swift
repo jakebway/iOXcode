@@ -134,7 +134,7 @@ struct RepoHomeView: View {
                 NavigationLink(destination: FileBrowserView(folder: project.url, projectRoot: project.url, title: project.name)) {
                     tile("folder", "Files")
                 }
-                NavigationLink(destination: WorkflowsView(project: project)) {
+                NavigationLink(destination: WorkflowsEntry(projectName: project.url.lastPathComponent)) {
                     tile("play.rectangle", "Workflows")
                 }
                 NavigationLink(destination: ReleasesEntry(projectName: project.url.lastPathComponent)) {

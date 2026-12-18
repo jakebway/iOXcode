@@ -177,6 +177,8 @@ struct ConsolePanel: View {
 
 struct SetupView: View {
     @EnvironmentObject var model: AppModel
+    @State private var token = GitHubCredentials.load() ?? ""
+    @State private var saved = false
     var body: some View {
         StackNavigation {
             Form {
@@ -187,9 +189,20 @@ struct SetupView: View {
                     Text(model.importing || model.importMessage.hasPrefix("Failed") ? model.importMessage : model.sdkStatus)
                     Button("Import SDK pack (.zip)") { FilePicker.present(types: [.zip], copy: true) { model.importSDK($0, scoped: false) } }.disabled(model.importing)
                 }
+                Section {
+                    SecureField("ghp_…", text: $token).autocapitalization(.none).disableAutocorrection(true)
+                    Button(saved ? "Saved" : "Save") { GitHubCredentials.save(token); saved = true }
+                        .disabled(token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    if GitHubCredentials.load() != nil {
+                        Button("Remove token", role: .destructive) { GitHubCredentials.clear(); token = ""; saved = false }
+                    }
+                } header: { Text("GitHub token") } footer: {
+                    Text("Needed to run and watch workflows from the Workflows tab. Create one at github.com → Settings → Developer settings → Personal access tokens, with \"repo\" and \"workflow\" scope. Kept only on this device.")
+                }
             }
             .navigationTitle("Setup")
             .onAppear { model.refresh() }
+            .onChange(of: token) { _ in saved = false }
         }
     }
 }
