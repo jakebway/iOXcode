@@ -43,6 +43,20 @@ jobs:
       - name: Install XcodeGen
         run: brew install xcodegen
 
+      # The biggest single cost in this workflow is a from-scratch xcodebuild - it re-clones and rebuilds the
+      # WasmKit package and recompiles every Swift file every single run. Restoring the previous run's
+      # DerivedData (which is also where xcodebuild keeps its resolved/built SPM packages, since it's passed
+      # -derivedDataPath build below) lets Xcode's own incremental build system skip everything unchanged.
+      # The exact key only ever hits when re-running the identical commit; otherwise restore-keys falls back to
+      # the most recent prior build's DerivedData, which still makes the build incremental rather than clean.
+      - name: Cache DerivedData (compiled objects + resolved Swift packages)
+        uses: actions/cache@v4
+        with:
+          path: app/build
+          key: deriveddata-${{ hashFiles('app/project.yml', 'app/iOXcode/**', 'app/Vendor/AssetKit/**') }}
+          restore-keys: |
+            deriveddata-
+
       - name: Get the newest compiler build
         if: ${{ github.event_name != 'workflow_dispatch' || inputs.with_compiler }}
         env:
@@ -103,7 +117,8 @@ jobs:
           mkdir -p /tmp/clang && unzip -oq /tmp/clang.zip -d /tmp/clang
           ls /tmp/clang | head; echo "CLANG_RESOURCE=/tmp/clang" >> "$GITHUB_ENV"
 
-      - name: Get Python for iOS (runs project build scripts on the phone)
+      - name: Which Python-for-iOS release
+        id: py-tag
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -111,6 +126,28 @@ jobs:
           retry() { for i in 1 2 3 4 5 6; do "$@" && return 0; echo "attempt $i failed, waiting"; sleep $((i * 10)); done; return 1; }
           TAG=$(retry gh api "repos/beeware/Python-Apple-support/releases?per_page=30" --jq '[.[] | select(.tag_name | startswith("3.14-"))][0].tag_name')
           echo "Python support release: $TAG"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      # This framework + the pip packages below only change when beeware cuts a new 3.14 release or the pinned
+      # package list changes - not on every commit to this repo - so cache them by that release tag instead of
+      # re-downloading ~100MB every single run.
+      - name: Cache Python for iOS
+        id: cache-py
+        uses: actions/cache@v4
+        with:
+          path: |
+            /tmp/py
+            /tmp/app_packages
+          key: python-ios-${{ steps.py-tag.outputs.tag }}-v1
+
+      - name: Get Python for iOS (runs project build scripts on the phone)
+        if: steps.cache-py.outputs.cache-hit != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.py-tag.outputs.tag }}
+        run: |
+          set -eu
+          retry() { for i in 1 2 3 4 5 6; do "$@" && return 0; echo "attempt $i failed, waiting"; sleep $((i * 10)); done; return 1; }
           mkdir -p /tmp/py && cd /tmp/py
           retry gh release download "$TAG" -R beeware/Python-Apple-support -p '*iOS-support*' --clobber
           tar -xzf *iOS-support*.tar.gz
@@ -125,6 +162,9 @@ jobs:
           for t in /tmp/wheels/*.tar.gz; do [ -f "$t" ] || continue; mkdir -p /tmp/sd && tar -xzf "$t" -C /tmp/sd; cp -R /tmp/sd/*/lib/yaml /tmp/app_packages/ 2>/dev/null || true; done
           find /tmp/app_packages -maxdepth 2 | head -40
           find /tmp/app_packages -name "*.dylib" -o -name "*.so" | head -20
+
+      - name: Point the build at Python for iOS
+        run: |
           echo "PY_XCF=/tmp/py/Python.xcframework" >> "$GITHUB_ENV"
           echo "PY_PACKAGES=/tmp/app_packages" >> "$GITHUB_ENV"
 
