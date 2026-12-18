@@ -118,6 +118,14 @@ enum GitHubActions {
         guard code == 202 else { throw GitHubActionsError.http(code, message(data)) }
     }
 
+    /// The branch to dispatch a workflow on: the one the project was imported from if we remembered one, otherwise
+    /// the repo's default branch. (Written as its own function, not inlined with `??`, because `??`'s right-hand
+    /// side is an autoclosure and Swift doesn't allow `await` inside one.)
+    static func resolveRef(_ o: GitHubOrigin) async -> String {
+        if let b = o.branch { return b }
+        return await RepoInfo.fetch(o)?.branch ?? "main"
+    }
+
     /// The dispatch endpoint doesn't hand back the run it created (a known GitHub API gap), so after dispatching,
     /// poll the workflow's run list for a new run that wasn't in `before` - that's the one that was just queued.
     static func waitForNewRun(_ o: GitHubOrigin, workflow: GHWorkflow, before: Set<Int>, timeout: TimeInterval = 20) async throws -> GHRun {

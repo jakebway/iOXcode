@@ -57,7 +57,7 @@ struct WorkflowRunsListView: View {
         defer { dispatching = false }
         do {
             let before = Set(runs.map(\.id))
-            let ref = origin.branch ?? (await RepoInfo.fetch(origin))?.branch ?? "main"
+            let ref = await GitHubActions.resolveRef(origin)
             try await GitHubActions.dispatch(origin, workflow: workflow, ref: ref)
             freshRun = try await GitHubActions.waitForNewRun(origin, workflow: workflow, before: before)
         } catch {
