@@ -177,8 +177,15 @@ struct ConsolePanel: View {
 
 struct SetupView: View {
     @EnvironmentObject var model: AppModel
+    @Environment(\.scenePhase) private var scenePhase
     @State private var token = GitHubCredentials.load() ?? ""
     @State private var saved = false
+    @State private var autoFilled = false
+
+    /// GitHub's "New personal access token (classic)" page, pre-filled with the name and the two scopes iOXcode
+    /// needs - so the one thing left to do there is tap "Generate token", then "Copy".
+    private static let tokenPageURL = URL(string: "https://github.com/settings/tokens/new?description=iOXcode&scopes=repo,workflow")!
+
     var body: some View {
         StackNavigation {
             Form {
@@ -190,20 +197,40 @@ struct SetupView: View {
                     Button("Import SDK pack (.zip)") { FilePicker.present(types: [.zip], copy: true) { model.importSDK($0, scoped: false) } }.disabled(model.importing)
                 }
                 Section {
+                    Button { UIApplication.shared.open(Self.tokenPageURL) } label: {
+                        Label("Get a token from GitHub", systemImage: "key.viewfinder")
+                    }
+                    if autoFilled {
+                        Label("Found a token on your clipboard and saved it.", systemImage: "checkmark.circle.fill")
+                            .font(.caption).foregroundColor(.green)
+                    }
                     SecureField("ghp_…", text: $token).autocapitalization(.none).disableAutocorrection(true)
                     Button(saved ? "Saved" : "Save") { GitHubCredentials.save(token); saved = true }
                         .disabled(token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     if GitHubCredentials.load() != nil {
-                        Button("Remove token", role: .destructive) { GitHubCredentials.clear(); token = ""; saved = false }
+                        Button("Remove token", role: .destructive) { GitHubCredentials.clear(); token = ""; saved = false; autoFilled = false }
                     }
                 } header: { Text("GitHub token") } footer: {
-                    Text("Needed to run and watch workflows from the Workflows tab. Create one at github.com → Settings → Developer settings → Personal access tokens, with \"repo\" and \"workflow\" scope. Kept only on this device.")
+                    Text("Needed to run and watch workflows from the Workflows tab. Tap \"Get a token from GitHub\", then on that page tap \"Generate token\" and \"Copy\" - switching back here fills it in and saves it automatically. Kept only on this device.")
                 }
             }
             .navigationTitle("Setup")
-            .onAppear { model.refresh() }
+            .onAppear { model.refresh(); checkClipboard() }
             .onChange(of: token) { _ in saved = false }
+            .onChange(of: scenePhase) { if $0 == .active { checkClipboard() } }
         }
+    }
+
+    /// GitHub's token page has its own "Copy" button next to the freshly generated token, so by the time you've
+    /// switched back to iOXcode it's already on the clipboard - just grab it instead of making anyone paste by hand.
+    private func checkClipboard() {
+        guard let s = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines),
+              s.hasPrefix("ghp_") || s.hasPrefix("github_pat_"), s != token else { return }
+        token = s
+        GitHubCredentials.save(s)
+        saved = true
+        autoFilled = true
+        UIPasteboard.general.string = ""   // don't leave a live credential sitting in the clipboard
     }
 }
 
